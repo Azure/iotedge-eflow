@@ -27,6 +27,7 @@
   <ItemGroup>
     <ClInclude Include="..\..\Common\inc\RTSPServerControl.h" />
     <ClInclude Include="..\inc\pch.h" />
+    <ClInclude Include="..\inc\RTSPDigestAuth.h" />
     <ClInclude Include="..\inc\RTSPServer.h" />
     <ClInclude Include="..\inc\RtspSession.h" />
     <ClInclude Include="..\inc\SocketWrapper.h" />

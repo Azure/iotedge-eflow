@@ -60,3 +60,45 @@ b. **Arguments Mode:** Run the program with four arguments; this mode will not p
      2. Index Format number
      3. RTSP Server Port
      4. RTSP Secure Server Port
+
+## Authentication compatibility
+
+The plain RTSP listener uses Digest authentication. It now advertises and accepts
+**SHA-256 only**: the client must explicitly send `algorithm=SHA-256` and a matching
+64-hexadecimal-character response. MD5, an omitted algorithm (the legacy MD5
+default), unknown algorithms and malformed/duplicate parameters are rejected,
+not inferred from the response length. Clients limited to MD5 must be upgraded or
+replaced before using this listener. There is no MD5 compatibility switch.
+
+The existing no-`qop` exchange is retained; `auth`, `auth-int` and `-sess` exchanges
+are not implemented or advertised. Clients must use the advertised exchange.
+The response must include the challenged realm and nonce, username and URI.
+
+The optional RTSPS listener still uses Basic authentication over TLS with a local
+server certificate. This change does not install certificates or enable RTSPS if
+the certificate prerequisite is unmet. A Basic-only client may use that listener
+when it supports RTSPS and validates the server certificate; do not send Basic
+credentials over plain RTSP. Each provider now accepts only its configured
+authentication scheme (`Digest`, `Basic`, or explicitly `Both`), so the Digest
+listener will not accept an unadvertised Basic fallback. Digest does not encrypt
+the video stream. Configure your own credentials rather than relying on the
+sample's default test user.
+
+### Local digest regression tests
+
+No test framework is bundled with this sample. In an x64 Visual Studio Native
+Tools command prompt with the C++ toolset and Windows SDK installed, run from
+`samples\camera-over-rtsp`:
+
+```bat
+cl /nologo /std:c++17 /EHsc /W4 RTSPServer\tests\RTSPDigestAuthTests.cpp /Fe:RTSPServer\tests\RTSPDigestAuthTests.exe /Fo:RTSPServer\tests\RTSPDigestAuthTests.obj /link windowsapp.lib
+RTSPServer\tests\RTSPDigestAuthTests.exe
+```
+
+These executable tests exercise the production digest parser and verifier using
+real Windows SHA-256, including a fixed known response, rejected MD5/implicit/
+unknown algorithms, malformed headers, challenge mismatches and invalid hashes.
+They also check Basic header parsing and the combined challenge. They do not
+exercise PasswordVault, TLS handshakes, cameras or EFLOW streaming; validate those
+separately with a SHA-256-capable client and, if used, a Basic-over-RTSPS client.
+Build the full solution with its declared SDK and toolset before deployment.
