@@ -2,6 +2,13 @@
   Sample script to deploy eflow via Intune
 #>
 # Here string for the json content
+function Get-ErdScriptSha256 {
+    param ([byte[]] $Bytes)
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { return ([BitConverter]::ToString($sha.ComputeHash($Bytes))).Replace('-', '') }
+    finally { $sha.Dispose() }
+}
+
 function Invoke-ErdVerifiedDeployment {
     param (
         [Parameter(Mandatory = $true)][string] $ScriptFile,
@@ -11,21 +18,27 @@ function Invoke-ErdVerifiedDeployment {
     $url = 'https://raw.githubusercontent.com/Azure/iotedge-eflow/78cb714c7545e0e8faf16da7546145a3efc1c07f/eflowautodeploy/eflowAutoDeploy.ps1'
     $expectedSha256 = '05F2899A71EC2C916CFAFE084AF939EE39D0D5C1A73267685FE4A2E4713CAC66'
     $previousProgressPreference = $ProgressPreference
-    $scriptLock = $null
     try {
         $ProgressPreference = 'SilentlyContinue'
         Invoke-WebRequest $url -OutFile $ScriptFile -ErrorAction Stop
-        # Keep file-backed dot-sourcing semantics without reopening replaceable bytes.
-        $scriptLock = [IO.File]::Open($ScriptFile, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
-        $actualSha256 = (Get-FileHash -LiteralPath $ScriptFile -Algorithm SHA256 -ErrorAction Stop).Hash
+        $scriptBytes = [IO.File]::ReadAllBytes($ScriptFile)
+        $actualSha256 = Get-ErdScriptSha256 -Bytes $scriptBytes
         if ($actualSha256 -ne $expectedSha256) {
             throw 'The downloaded deployment script does not match the reviewed SHA256 digest.'
         }
+        $memory = [IO.MemoryStream]::new($scriptBytes, $false)
+        $reader = [IO.StreamReader]::new($memory, [Text.Encoding]::UTF8, $true)
+        try { $scriptText = $reader.ReadToEnd() } finally { $reader.Dispose() }
+        $tokens = $null
+        $parseErrors = $null
+        # A named AST preserves script-relative paths without reopening the file.
+        $scriptAst = [System.Management.Automation.Language.Parser]::ParseInput(
+            $scriptText, [IO.Path]::GetFullPath($ScriptFile), [ref]$tokens, [ref]$parseErrors)
+        if ($parseErrors.Count) { throw 'The verified deployment script could not be parsed.' }
         Set-ExecutionPolicy Bypass -Scope Process -Force
-        . $ScriptFile
+        . ($scriptAst.GetScriptBlock())
         Start-EadWorkflow $JsonFile
     } finally {
-        if ($null -ne $scriptLock) { $scriptLock.Dispose() }
         $ProgressPreference = $previousProgressPreference
         if (Test-Path -LiteralPath $ScriptFile) {
             Remove-Item -LiteralPath $ScriptFile -Force -ErrorAction Stop

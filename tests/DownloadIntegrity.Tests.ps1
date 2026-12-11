@@ -38,6 +38,7 @@ function Invoke-WebRequest($Uri, $OutFile) {
 function Get-AuthenticodeSignature($LiteralPath) {
     Assert-True (Test-Path -LiteralPath $LiteralPath) 'Verification must inspect the downloaded file.'
     $script:verifiedInstaller = $LiteralPath
+    Assert-FileReplacementBlocked -LiteralPath $LiteralPath
     $certificate = New-Object PSObject
     $certificate | Add-Member ScriptMethod GetNameInfo { param($type, $issuer) return $script:publisher }
     if ($script:missingCertificate) { $certificate = $null }

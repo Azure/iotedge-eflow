@@ -7,11 +7,12 @@ eflowRemoteDeploy enables you to deploy the Azure IoT Edge for Linux on Windows 
 The wrapper downloads Auto Deploy from an immutable commit, verifies its SHA256
 against the digest embedded in the wrapper, and only then dot-sources it. A failed
 download or mismatched digest terminates deployment without running the script.
-An open read handle denies write/delete sharing from before hashing until the
-dot-sourced workflow returns. Another process cannot replace, rename, delete or
-rewrite the verified file between verification and execution. Keeping file-backed
-dot-sourcing preserves `$PSScriptRoot` and `$PSCommandPath` for Auto Deploy's
-relative-path behavior. The handle is released in `finally` before cleanup.
+The wrapper reads the downloaded bytes once, hashes that byte array, then parses
+and executes only those same bytes. Replacing the staged file after verification
+cannot change what executes. A named PowerShell AST preserves `$PSScriptRoot`
+and `$PSCommandPath` in the script and its functions for Auto Deploy's relative-
+path behavior, without reopening the file for execution. The verified source is
+decoded using UTF-8 with BOM detection.
 The downloaded script is removed after success or failure. Distribute this wrapper
 and its JSON configuration through your trusted administrative deployment channel,
 and restrict write access to their directory to trusted administrators.
