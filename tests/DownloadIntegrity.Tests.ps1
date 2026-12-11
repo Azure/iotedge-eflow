@@ -1,4 +1,5 @@
 $ErrorActionPreference = 'Stop'
+Import-Module Microsoft.PowerShell.Utility -ErrorAction Stop
 . (Join-Path $PSScriptRoot 'Assert-FileReplacementBlocked.ps1')
 $root = Split-Path $PSScriptRoot -Parent
 $tokens = $null
