@@ -1,8 +1,12 @@
 
-from urllib.request import urlopen
+import http.client
+import io
+import ipaddress
+import socket
+import threading
+import time
+from urllib.parse import urlsplit
 from datetime import datetime
-
-import tensorflow as tf
 
 from PIL import Image
 import numpy as np
@@ -25,10 +29,14 @@ network_input_size = 0
 output_layer = 'loss:0'
 input_node = 'Placeholder:0'
 
-graph_def = tf.compat.v1.GraphDef()
+graph_def = None
 labels = []
 
 def initialize():
+    import tensorflow as tf
+
+    global graph_def
+    graph_def = tf.compat.v1.GraphDef()
     print('Loading model...',end=''),
     with open(filename, 'rb') as f:
         graph_def.ParseFromString(f.read())
@@ -151,10 +159,126 @@ def resize_down_to_1600_max_dim(image):
         image = image.resize(new_size, method)
         return image
 
+class ImageUrlError(ValueError):
+    """The image URL cannot be fetched under the sample's network policy."""
+
+
+MAX_IMAGE_BYTES = 4 * 1024 * 1024
+IMAGE_DOWNLOAD_TIMEOUT = 10
+IMAGE_DOWNLOAD_TOTAL_TIMEOUT = 30
+
+
+def _public_address(address: str) -> bool:
+    ip = ipaddress.ip_address(address)
+    if isinstance(ip, ipaddress.IPv6Address):
+        # Exclude transition mechanisms that can conceal an IPv4 destination.
+        if ip.ipv4_mapped is not None or ip.sixtofour is not None or ip.teredo is not None:
+            return False
+        if ip not in ipaddress.ip_network('2000::/3'):
+            return False
+        # Keep special-use exclusions conservative on the older sample runtime.
+        if ip in ipaddress.ip_network('2001::/23') or ip in ipaddress.ip_network('3fff::/20'):
+            return False
+    elif ip in ipaddress.ip_network('192.0.0.0/24') or ip in ipaddress.ip_network('192.88.99.0/24'):
+        return False
+    return ip.is_global and not (ip.is_multicast or ip.is_reserved)
+
+
+def download_image(image_url: str) -> bytes:
+    """Fetch one direct public HTTP(S) URL, binding the connection to checked DNS."""
+    if not isinstance(image_url, str) or any(ord(char) <= 32 or ord(char) == 127 for char in image_url):
+        raise ImageUrlError('Expected an HTTP(S) image URL')
+    try:
+        url = urlsplit(image_url)
+        port = url.port
+        host = url.hostname
+        if (url.scheme not in ('http', 'https') or not host or url.username is not None
+                or url.password is not None or url.fragment or '%' in host or '\\' in image_url):
+            raise ValueError('Invalid image URL')
+        port = port if port is not None else (443 if url.scheme == 'https' else 80)
+        if port not in (80, 443):
+            raise ValueError('Only HTTP(S) service ports are supported')
+        addresses = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM,
+                                       proto=socket.IPPROTO_TCP)
+        if not addresses or any(not _public_address(item[4][0]) for item in addresses):
+            raise ValueError('Image URL must resolve only to public addresses')
+    except (ValueError, OSError) as exc:
+        raise ImageUrlError('Expected an HTTP(S) image URL resolving only to public addresses') from exc
+
+    deadline = time.monotonic() + IMAGE_DOWNLOAD_TOTAL_TIMEOUT
+    active_socket = [None]
+
+    def remaining_timeout():
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise ImageUrlError('Image download deadline exceeded')
+        return min(IMAGE_DOWNLOAD_TIMEOUT, remaining)
+
+    def interrupt_download():
+        sock = active_socket[0]
+        if sock is not None:
+            try:
+                # HTTPResponse may retain a file reference after marking the
+                # SSLSocket closed. Interrupt its transport, not SSL shutdown.
+                socket.SocketType.shutdown(sock, socket.SHUT_RDWR)
+            except OSError as exc:
+                log_msg('Download deadline socket shutdown: ' + str(exc))
+            finally:
+                sock.close()
+
+    timer = threading.Timer(IMAGE_DOWNLOAD_TOTAL_TIMEOUT, interrupt_download)
+    timer.daemon = True
+    timer.start()
+    connection_type = http.client.HTTPSConnection if url.scheme == 'https' else http.client.HTTPConnection
+    try:
+        target = url.path or '/'
+        if url.query:
+            target += '?' + url.query
+        last_error = None
+        for family, socktype, proto, _, sockaddr in addresses:
+            # Keep Host, TLS SNI and certificate verification tied to the URL,
+            # but retry only the already-validated addresses, without new DNS.
+            def connect_checked(address, timeout=None, source_address=None):
+                sock = socket.socket(family, socktype, proto)
+                active_socket[0] = sock
+                try:
+                    sock.settimeout(remaining_timeout())
+                    if source_address:
+                        sock.bind(source_address)
+                    sock.connect(sockaddr)
+                    sock.settimeout(remaining_timeout())
+                    return sock
+                except (OSError, ImageUrlError):
+                    sock.close()
+                    raise
+
+            connection = connection_type(host, port, timeout=remaining_timeout())
+            connection._create_connection = connect_checked
+            try:
+                connection.request('GET', target, headers={'Accept': 'image/*'})
+                active_socket[0] = connection.sock
+                connection.sock.settimeout(remaining_timeout())
+                with connection.getresponse() as response:
+                    if response.status != 200:
+                        raise ImageUrlError('Image URL must return HTTP 200 without redirects')
+                    image_bytes = response.read(MAX_IMAGE_BYTES + 1)
+                    remaining_timeout()
+                    if len(image_bytes) > MAX_IMAGE_BYTES:
+                        raise ImageUrlError('Image exceeds the 4 MiB download limit')
+                    return image_bytes
+            except (OSError, http.client.HTTPException) as exc:
+                last_error = exc
+            finally:
+                connection.close()
+                active_socket[0] = None
+        raise ImageUrlError('Unable to download image from the resolved addresses') from last_error
+    finally:
+        timer.cancel()
+        timer.join()
+
+
 def predict_url(imageUrl):
-    log_msg("Predicting from url: " +imageUrl)
-    with urlopen(imageUrl) as testImage:
-        image = Image.open(testImage)
+    with Image.open(io.BytesIO(download_image(imageUrl))) as image:
         return predict_image(image)
 
 def convert_to_nparray(image):
@@ -181,6 +305,7 @@ def update_orientation(image):
     return image
                 
 def predict_image(image):
+    import tensorflow as tf
         
     log_msg('Predicting image')
     try:

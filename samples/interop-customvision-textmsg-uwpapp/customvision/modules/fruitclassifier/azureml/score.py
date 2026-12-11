@@ -1,4 +1,4 @@
-from predict import initialize, predict_url, predict_image
+from predict import ImageUrlError, initialize, predict_url, predict_image
 from PIL import Image
 import numpy as np
 
@@ -36,6 +36,8 @@ def run(json_input):
         else:
             raise Exception("Invalid input. Expected url or image")
         return (results)
+    except ImageUrlError:
+        return 'Invalid image URL. Use a direct public HTTP(S) image URL or the base64 image field.'
     except Exception as e:
         return (str(e))
 
