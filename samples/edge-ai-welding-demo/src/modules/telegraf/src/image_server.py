@@ -61,7 +61,8 @@ def main():
     """Main method"""
     try:
         print("Starting Video feed server")
-        app.run(host='0.0.0.0', port=5100, debug=True)
+        app.run(host='0.0.0.0', port=5100, debug=False,
+                use_debugger=False, use_reloader=False)
     except Exception as exc:
         error_msg = ("Exception while starting video feed server. "
                      f"{type(exc).__name__}: {exc}")

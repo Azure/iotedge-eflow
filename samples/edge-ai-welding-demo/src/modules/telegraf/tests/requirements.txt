@@ -1,0 +1,4 @@
+flask==2.3.2
+werkzeug<3
+paho-mqtt==1.6.1
+opencv-python-headless
