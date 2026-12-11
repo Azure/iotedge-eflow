@@ -43,6 +43,9 @@ The below table provides the details of the supported parameters in the json fil
 | Version | Mandatory | 1.0 | Fixed value, json instance version. Reserved |
 | eflowProduct | Mandatory | <ul><li>Azure IoT Edge LTS</li><li>Azure IoT Edge CR X64</li><li>Azure IoT Edge CR ARM64</li><li>Azure IoT Edge 1.4 LTS X64</li><li>Azure IoT Edge 1.4 LTS ARM64</li></ul>| Supported EFLOW product versions |
 | eflowProductUrl | Optional | String (url) | Download Url to install specific  Eflow versions. (Eg. https://aka.ms/AzEFLOW-1_1_2203_14042) |
+| *installOptions* | Optional | Object | Only `installPath` and `vhdxPath` are supported; no raw MSI arguments. |
+| installPath | Optional | Absolute local drive path | EFLOW installation directory, e.g. `C:\Program Files\Azure IoT Edge`. |
+| vhdxPath | Optional | Absolute local drive path | EFLOW virtual disk directory, e.g. `D:\EFLOW Data`. |
 | *enduser* | |  | *End user configuration* |
 | acceptEula | Mandatory | Yes |  Accept Eula |
 | acceptOptionalTelemetry | Optional | Yes | Accept optional telemetry |
@@ -79,6 +82,28 @@ The below table provides the details of the supported parameters in the json fil
 | symmKey| Optional |String| Mandatory for *DpsSymmetricKey*|
 | registrationId| Optional |String| Mandatory for *DpsSymmetricKey*|
 | globalEndpoint| Optional |String| DPS endpoint|
+
+## Installer directory configuration
+
+Treat the deployment JSON as administrator-controlled configuration. Installation
+options select directories only, not additional MSI switches or properties. Each
+provided path must be a string naming an absolute local drive directory. Quotes,
+control characters, wildcard/invalid Windows path characters, relative paths,
+UNC paths and unknown install-option properties are rejected before downloading
+or starting the installer. Missing or empty paths retain the MSI defaults.
+
+Spaces and ordinary punctuation in local directory names are supported. Paths
+are normalized and emitted as individual quoted `INSTALLDIR` / `VHDXDIR`
+properties. A trailing directory separator is represented with a final `.` (the
+same directory) so it cannot affect the closing command-line quote. JSON paths
+must escape backslashes, for example:
+
+```json
+"installOptions": { "installPath": "C:\\Program Files\\EFLOW", "vhdxPath": "D:\\EFLOW Data\\" }
+```
+
+Run the isolated tests with network and process-launch mocks (no installation):
+`powershell -NoProfile -File .\tests\InstallerArguments.Tests.ps1`.
 
 ## JSON schema visualization
 ![eflowAutoDeploy json](eflowAutoDeploy.png)
