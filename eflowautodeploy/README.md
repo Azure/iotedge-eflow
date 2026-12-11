@@ -102,6 +102,12 @@ must escape backslashes, for example:
 "installOptions": { "installPath": "C:\\Program Files\\EFLOW", "vhdxPath": "D:\\EFLOW Data\\" }
 ```
 
+`Get-EadMsiInstallArguments` requires the caller's actual absolute `InstallerPath`
+and quotes that MSI filename instead of substituting a fixed package name. The
+path must be a local `.msi` file path without argument-breaking characters.
+Download/verification code must pass the same path it will install, including
+when staging uses a unique filename. The helper does not establish package trust.
+
 Run the isolated tests with network and process-launch mocks (no installation):
 `powershell -NoProfile -File .\tests\InstallerArguments.Tests.ps1`.
 

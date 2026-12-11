@@ -285,8 +285,17 @@ function ConvertTo-EadMsiDirectoryArgument {
 }
 
 function Get-EadMsiInstallArguments {
-    param ([object] $InstallOptions)
-    $arguments = @('/I', 'AzureIoTEdge.msi', '/qn')
+    param (
+        [Parameter(Mandatory = $true)][object] $InstallerPath,
+        [object] $InstallOptions
+    )
+    if ($InstallerPath -isnot [string] -or $InstallerPath -notmatch '\A[A-Za-z]:[\\/]' -or
+        $InstallerPath.Substring(2) -match '[\x00-\x1f"<>|?*:]' -or $InstallerPath -match '\x7f' -or
+        [IO.Path]::GetExtension($InstallerPath) -ine '.msi') {
+        throw 'InstallerPath must be an absolute local MSI file path without quotes, control characters or invalid path characters.'
+    }
+    $packagePath = [IO.Path]::GetFullPath($InstallerPath)
+    $arguments = @('/I', ('"{0}"' -f $packagePath), '/qn')
     if ($null -ne $InstallOptions) {
         if ($InstallOptions -isnot [pscustomobject] -and $InstallOptions -isnot [System.Collections.IDictionary]) {
             throw 'installOptions must be an object containing installPath and/or vhdxPath.'
@@ -330,7 +339,7 @@ function Test-EadUserConfigInstall {
     }
     # 3) Check if the install options are proper
     try {
-        Get-EadMsiInstallArguments -InstallOptions $eflowConfig.installOptions | Out-Null
+        Get-EadMsiInstallArguments -InstallerPath (Join-Path (Get-Location).Path 'AzureIoTEdge.msi') -InstallOptions $eflowConfig.installOptions | Out-Null
     } catch {
         Write-Host "Error: $($_.Exception.Message)" -ForegroundColor Red
         $errCnt += 1
@@ -652,7 +661,8 @@ function Invoke-EadEflowInstall {
     $eflowConfig = Get-EadUserConfig
     if ($null -eq $eflowConfig) { return $retval }
     if (-not (Test-EadUserConfigInstall)) { return $false } # bail if the validation failed
-    $argList = Get-EadMsiInstallArguments -InstallOptions $eflowConfig.installOptions
+    $installerPath = Join-Path (Get-Location).Path 'AzureIoTEdge.msi'
+    $argList = Get-EadMsiInstallArguments -InstallerPath $installerPath -InstallOptions $eflowConfig.installOptions
     $reqProduct = $eflowConfig.eflowProduct
     $url = $Script:eflowProducts[$reqProduct]
     if ($eflowConfig.eflowProductUrl) {
@@ -660,10 +670,10 @@ function Invoke-EadEflowInstall {
     }
     Write-Host "Installing $reqProduct from $url"
     $ProgressPreference = 'SilentlyContinue'
-    Invoke-WebRequest $url -OutFile .\AzureIoTEdge.msi
+    Invoke-WebRequest $url -OutFile $installerPath
     Write-Host $argList
     Start-Process msiexec.exe -Wait -ArgumentList $argList
-    Remove-Item .\AzureIoTEdge.msi
+    Remove-Item -LiteralPath $installerPath
     $ProgressPreference = 'Continue'
     Write-Host "$reqProduct successfully installed"
     return $true
