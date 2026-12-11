@@ -80,6 +80,29 @@ The below table provides the details of the supported parameters in the json fil
 | registrationId| Optional |String| Mandatory for *DpsSymmetricKey*|
 | globalEndpoint| Optional |String| DPS endpoint|
 
+## Proxy value handling
+
+Proxy strings (including values copied from the Windows host proxy settings) are
+configuration data, never Linux shell code. HTTP/HTTPS proxy values are written
+to the existing shell, systemd and IoT Edge TOML destinations; FTP values retain
+their existing shell-only behavior. Service configuration/apply behavior is
+unchanged. Shell metacharacters, quotes, backslashes, credentials and percent
+escapes are preserved literally with destination-specific escaping. Systemd
+percent specifiers are escaped separately from shell quoting and TOML strings.
+Control characters and line separators are rejected before any VM command.
+
+Use the scheme/address format supported by the consuming service, and percent-
+encode reserved characters in URL credentials as required by that service.
+Escaping prevents interpretation as code; it does not make an invalid proxy URL
+usable. Restrict deployment JSON and Windows proxy settings to trusted
+administrators. Proxy credentials remain in the configured guest files; verbose
+VM-command tracing may expose them, so protect logs accordingly.
+
+Run the local controlled-mock regression tests (no VM/proxy/service changes):
+`powershell -NoProfile -File .\tests\ProxyQuoting.Tests.ps1`.
+The tests use an existing Git Bash for isolated shell round-trips; specify
+`-BashPath` if it is not installed at the standard Git for Windows location.
+
 ## JSON schema visualization
 ![eflowAutoDeploy json](eflowAutoDeploy.png)
 
