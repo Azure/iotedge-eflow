@@ -2,6 +2,27 @@
 
 eflowRemoteDeploy enables you to deploy the Azure IoT Edge for Linux on Windows (EFLOW) using eflowAutoDeploy through Intune, Arc for Server channels.
 
+## Deployment script integrity
+
+The wrapper downloads Auto Deploy from an immutable commit, verifies its SHA256
+against the digest embedded in the wrapper, and only then dot-sources it. A failed
+download or mismatched digest terminates deployment without running the script.
+The downloaded script is removed after success or failure. Distribute this wrapper
+and its JSON configuration through your trusted administrative deployment channel,
+and restrict write access to their directory to trusted administrators.
+
+The pin deliberately does not follow `main`: to adopt a newer Auto Deploy, review
+that exact commit and update both the commit URL and SHA256 in
+`Invoke-ErdVerifiedDeployment`. Hash the raw repository bytes, preserving line
+endings, rather than a checkout that might have converted them. Do not fetch a
+checksum dynamically from the same download origin. Review the pinned Auto Deploy
+alongside the wrapper when approving a deployment update. Custom MSI URLs in the
+JSON also require an independently obtained `eflowProductSha256`; see the
+[Auto Deploy trust contract](../eflowautodeploy/README.md#installer-download-trust).
+
+Run the local controlled-mock tests (no host or VM deployment):
+`powershell -NoProfile -File .\tests\RemoteDownloadIntegrity.Tests.ps1`.
+
 
 ## Via Intune
 
