@@ -268,6 +268,50 @@ function Test-EadUserConfigNetwork {
     return $retval
 }
 
+function ConvertTo-EadMsiDirectoryArgument {
+    param (
+        [ValidateSet('INSTALLDIR', 'VHDXDIR')][string] $Name,
+        [object] $Path
+    )
+    if ($null -eq $Path -or ($Path -is [string] -and $Path.Length -eq 0)) { return '' }
+    if ($Path -isnot [string] -or $Path -notmatch '\A[A-Za-z]:[\\/]' -or
+        $Path.Substring(2) -match '[\x00-\x1f"<>|?*:]' -or $Path -match '\x7f') {
+        throw "$Name must be an absolute local drive directory without quotes, control characters or invalid path characters."
+    }
+    $directory = [IO.Path]::GetFullPath($Path)
+    # A final dot names the same directory without a backslash next to the closing quote.
+    if ($directory.EndsWith('\')) { $directory += '.' }
+    return ('{0}="{1}"' -f $Name, $directory)
+}
+
+function Get-EadMsiInstallArguments {
+    param (
+        [Parameter(Mandatory = $true)][object] $InstallerPath,
+        [object] $InstallOptions
+    )
+    if ($InstallerPath -isnot [string] -or $InstallerPath -notmatch '\A[A-Za-z]:[\\/]' -or
+        $InstallerPath.Substring(2) -match '[\x00-\x1f"<>|?*:]' -or $InstallerPath -match '\x7f' -or
+        [IO.Path]::GetExtension($InstallerPath) -ine '.msi') {
+        throw 'InstallerPath must be an absolute local MSI file path without quotes, control characters or invalid path characters.'
+    }
+    $packagePath = [IO.Path]::GetFullPath($InstallerPath)
+    $arguments = @('/I', ('"{0}"' -f $packagePath), '/qn')
+    if ($null -ne $InstallOptions) {
+        if ($InstallOptions -isnot [pscustomobject] -and $InstallOptions -isnot [System.Collections.IDictionary]) {
+            throw 'installOptions must be an object containing installPath and/or vhdxPath.'
+        }
+        $names = if ($InstallOptions -is [System.Collections.IDictionary]) { $InstallOptions.Keys } else { $InstallOptions.PSObject.Properties.Name }
+        foreach ($name in $names) {
+            if ($name -notin @('installPath', 'vhdxPath')) { throw "Unsupported installOptions property: $name" }
+        }
+        foreach ($entry in @(@('installPath', 'INSTALLDIR'), @('vhdxPath', 'VHDXDIR'))) {
+            $argument = ConvertTo-EadMsiDirectoryArgument -Name $entry[1] -Path $InstallOptions.($entry[0])
+            if ($argument) { $arguments += $argument }
+        }
+    }
+    return ($arguments -join ' ')
+}
+
 function Test-EadUserConfigInstall {
     $errCnt = 0
     $eflowConfig = Get-EadUserConfig
@@ -294,17 +338,11 @@ function Test-EadUserConfigInstall {
         $errCnt += 1
     }
     # 3) Check if the install options are proper
-    $installOptions = $eflowConfig.installOptions
-    if ($installOptions) {
-        $installOptItems = @("installPath", "vhdxPath")
-        foreach ($item in $installOptItems) {
-            $path = $installOptions[$item]
-            if (-not [string]::IsNullOrEmpty($path) -and
-            (-not (Test-Path -Path $path -IsValid))) {
-                Write-Host "Error: Incorrect item. : $path" -ForegroundColor Red
-                $errCnt += 1
-            }
-        }
+    try {
+        Get-EadMsiInstallArguments -InstallerPath (Join-Path (Get-Location).Path 'AzureIoTEdge.msi') -InstallOptions $eflowConfig.installOptions | Out-Null
+    } catch {
+        Write-Host "Error: $($_.Exception.Message)" -ForegroundColor Red
+        $errCnt += 1
     }
     $retval = $true
     if ($errCnt) {
@@ -623,6 +661,8 @@ function Invoke-EadEflowInstall {
     $eflowConfig = Get-EadUserConfig
     if ($null -eq $eflowConfig) { return $retval }
     if (-not (Test-EadUserConfigInstall)) { return $false } # bail if the validation failed
+    $installerPath = Join-Path (Get-Location).Path 'AzureIoTEdge.msi'
+    $argList = Get-EadMsiInstallArguments -InstallerPath $installerPath -InstallOptions $eflowConfig.installOptions
     $reqProduct = $eflowConfig.eflowProduct
     $url = $Script:eflowProducts[$reqProduct]
     if ($eflowConfig.eflowProductUrl) {
@@ -630,21 +670,10 @@ function Invoke-EadEflowInstall {
     }
     Write-Host "Installing $reqProduct from $url"
     $ProgressPreference = 'SilentlyContinue'
-    Invoke-WebRequest $url -OutFile .\AzureIoTEdge.msi
-    $argList = '/I AzureIoTEdge.msi /qn '
-    if ($eflowConfig.installOptions) {
-        $installPath = $eflowConfig.installOptions.installPath
-        if ($installPath) {
-            $argList = $argList + "INSTALLDIR=""$($installPath)"" "
-        }
-        $vhdxPath = $eflowConfig.installOptions.vhdxPath
-        if ($vhdxPath) {
-            $argList = $argList + "VHDXDIR=""$($vhdxPath)"" "
-        }
-    }
+    Invoke-WebRequest $url -OutFile $installerPath
     Write-Host $argList
     Start-Process msiexec.exe -Wait -ArgumentList $argList
-    Remove-Item .\AzureIoTEdge.msi
+    Remove-Item -LiteralPath $installerPath
     $ProgressPreference = 'Continue'
     Write-Host "$reqProduct successfully installed"
     return $true
