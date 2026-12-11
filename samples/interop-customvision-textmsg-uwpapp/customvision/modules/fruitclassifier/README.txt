@@ -46,7 +46,11 @@ ports 80 or 443. DNS answers must all be public; the socket connects to a checke
 address, while HTTPS still verifies the original hostname. Environment proxies
 are not used. Redirects, credentials in URLs, local files, private/internal hosts,
 nonstandard ports, and downloads larger than 4 MiB are not supported. Requests
-use a 10-second socket timeout. Use the final image URL instead of a redirect.
+use a 10-second socket timeout and a shared 30-second network deadline after DNS
+resolution, including fallback through the validated address list, TLS, response
+headers, and body. Failed connections are closed before trying the next address;
+DNS is not repeated and redirects are not followed. Use the final image URL
+instead of a redirect. DNS resolution itself uses the operating system resolver.
 The Flask URL routes return HTTP 400 for policy/download failures and HTTP 500
 for other processing failures. AzureML returns an error string for a rejected URL.
 
@@ -61,6 +65,10 @@ From this directory, install tests/requirements.txt into an isolated Python
 environment, then run:
 
     python -m unittest discover -s tests -v
+
+The test requirements select Python-3.7-compatible Flask, Werkzeug, Pillow, and
+NumPy versions on the sample's older runtime, and separate versions on newer
+Python. These boundary-test dependencies do not change production image pins.
 
 Tests exercise the production downloader, Flask routes, and AzureML entry point
 with real Flask/Pillow processing. DNS/socket/TLS transport and model inference

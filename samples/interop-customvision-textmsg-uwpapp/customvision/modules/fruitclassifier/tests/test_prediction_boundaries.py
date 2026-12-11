@@ -6,6 +6,8 @@ import json
 from pathlib import Path
 import socket
 import sys
+import threading
+import time
 import unittest
 from unittest.mock import Mock, patch
 
@@ -54,12 +56,91 @@ class DownloadTests(unittest.TestCase):
         dns.assert_called_once_with('images.example', 443, type=socket.SOCK_STREAM, proto=socket.IPPROTO_TCP)
         create_socket.assert_called_once_with(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP)
         transport.connect.assert_called_once_with(('93.184.215.14', 443))
-        transport.settimeout.assert_called_once_with(predict.IMAGE_DOWNLOAD_TIMEOUT)
+        self.assertTrue(all(0 < call[0][0] <= predict.IMAGE_DOWNLOAD_TIMEOUT
+                            for call in transport.settimeout.call_args_list))
         tls.wrap_socket.assert_called_once_with(transport, server_hostname='images.example')
-        request = b''.join(call.args[0] for call in transport.sendall.call_args_list)
+        request = b''.join(call[0][0] for call in transport.sendall.call_args_list)
         self.assertIn(b'GET /picture.png?q=1 HTTP/1.1', request)
         self.assertIn(b'Host: images.example', request)
         transport.close.assert_called_once()
+
+    def test_failed_first_address_falls_back_without_repeating_dns(self):
+        failed = Mock()
+        failed.connect.side_effect = OSError('unreachable')
+        answers = [dns_answer('2606:4700:4700::1111'), dns_answer('93.184.215.14')]
+        with public_response(addresses=answers) as (transport, dns, _, tls), \
+                patch('predict.socket.socket', side_effect=[failed, transport]):
+            self.assertEqual(predict.download_image('https://images.example/a'), image_bytes())
+        failed.connect.assert_called_once_with(('2606:4700:4700::1111', 443, 0, 0))
+        failed.close.assert_called_once()
+        transport.connect.assert_called_once_with(('93.184.215.14', 443))
+        transport.close.assert_called_once()
+        self.assertEqual(dns.call_count, 1)
+        tls.wrap_socket.assert_called_once_with(transport, server_hostname='images.example')
+
+    def test_tls_failure_closes_first_connection_before_next_address(self):
+        import ssl
+        failed = Mock()
+        answers = [dns_answer('93.184.215.13'), dns_answer('93.184.215.14')]
+        with public_response(addresses=answers) as (transport, dns, _, tls), \
+                patch('predict.socket.socket', side_effect=[failed, transport]):
+            tls.wrap_socket.side_effect = [ssl.SSLCertVerificationError('rejected'), transport]
+            self.assertEqual(predict.download_image('https://images.example/a'), image_bytes())
+        failed.close.assert_called_once()
+        transport.close.assert_called_once()
+        self.assertEqual(dns.call_count, 1)
+        self.assertEqual(tls.wrap_socket.call_count, 2)
+        self.assertTrue(all(call[1]['server_hostname'] == 'images.example'
+                            for call in tls.wrap_socket.call_args_list))
+
+    def test_all_addresses_fail_once_and_all_sockets_close(self):
+        failed = [Mock(), Mock(), Mock()]
+        answers = [dns_answer('93.184.215.' + str(number)) for number in (12, 13, 14)]
+        for transport in failed:
+            transport.connect.side_effect = TimeoutError('timed out')
+        with public_response(addresses=answers) as (_, dns, _, _), \
+                patch('predict.socket.socket', side_effect=failed):
+            with self.assertRaises(predict.ImageUrlError):
+                predict.download_image('https://images.example/a')
+        self.assertEqual(dns.call_count, 1)
+        for transport, answer in zip(failed, answers):
+            transport.connect.assert_called_once_with(answer[4])
+            transport.close.assert_called_once()
+
+    def test_shared_deadline_stops_fallback_without_resetting_budget(self):
+        failed = Mock()
+        clock = [0]
+        def timeout(address):
+            clock[0] = predict.IMAGE_DOWNLOAD_TOTAL_TIMEOUT + 1
+            raise TimeoutError('timed out')
+        failed.connect.side_effect = timeout
+        answers = [dns_answer('93.184.215.13'), dns_answer('93.184.215.14')]
+        with public_response(addresses=answers), \
+                patch('predict.time.monotonic', side_effect=lambda: clock[0]), \
+                patch('predict.socket.socket', return_value=failed) as create_socket:
+            with self.assertRaisesRegex(predict.ImageUrlError, 'deadline'):
+                predict.download_image('https://images.example/a')
+        self.assertEqual(create_socket.call_count, 1)
+        failed.close.assert_called_once()
+
+    def test_deadline_interrupts_a_stalled_http_response(self):
+        interrupted = threading.Event()
+        class StalledResponse(io.BytesIO):
+            def readline(self, *args):
+                if not interrupted.wait(1):
+                    raise AssertionError('download deadline did not interrupt response')
+                raise OSError('interrupted')
+        with public_response() as (transport, _, _, _), \
+                patch('predict.IMAGE_DOWNLOAD_TOTAL_TIMEOUT', 0.02), \
+                patch('predict.socket.SocketType') as socket_type:
+            transport.makefile.return_value = StalledResponse()
+            socket_type.shutdown.side_effect = lambda sock, how: interrupted.set()
+            started = time.monotonic()
+            with self.assertRaises(predict.ImageUrlError):
+                predict.download_image('https://images.example/a')
+            self.assertLess(time.monotonic() - started, 1)
+            socket_type.shutdown.assert_called_once_with(transport, socket.SHUT_RDWR)
+            self.assertTrue(transport.close.called)
 
     def test_http_and_public_ipv6_are_supported_without_proxy(self):
         address = '2606:4700:4700::1111'
@@ -178,7 +259,7 @@ class PredictionEntryPointTests(unittest.TestCase):
             response = self.client.post('/image', data=image_bytes(), content_type='application/octet-stream')
             self.assertEqual(response.status_code, 200)
             self.assertEqual(response.get_json(), self.prediction)
-            self.assertEqual(inference.call_args.args[0].size, (2, 2))
+            self.assertEqual(inference.call_args[0][0].size, (2, 2))
             dns.assert_not_called()
 
     def test_azureml_url_and_base64_keep_response_contract(self):
@@ -194,7 +275,7 @@ class PredictionEntryPointTests(unittest.TestCase):
                 patch('predict.socket.getaddrinfo') as dns:
             for image in (encoded, "b'{}'".format(encoded)):
                 self.assertEqual(score.run(json.dumps({'image': image})), self.prediction)
-                self.assertEqual(inference.call_args.args[0].size, (2, 2))
+                self.assertEqual(inference.call_args[0][0].size, (2, 2))
             dns.assert_not_called()
 
 

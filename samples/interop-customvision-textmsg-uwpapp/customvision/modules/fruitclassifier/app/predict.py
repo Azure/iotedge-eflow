@@ -3,6 +3,8 @@ import http.client
 import io
 import ipaddress
 import socket
+import threading
+import time
 from urllib.parse import urlsplit
 from datetime import datetime
 
@@ -163,6 +165,7 @@ class ImageUrlError(ValueError):
 
 MAX_IMAGE_BYTES = 4 * 1024 * 1024
 IMAGE_DOWNLOAD_TIMEOUT = 10
+IMAGE_DOWNLOAD_TOTAL_TIMEOUT = 30
 
 
 def _public_address(address: str) -> bool:
@@ -202,43 +205,76 @@ def download_image(image_url: str) -> bytes:
     except (ValueError, OSError) as exc:
         raise ImageUrlError('Expected an HTTP(S) image URL resolving only to public addresses') from exc
 
-    # http.client retains the original hostname for Host, TLS SNI and certificate
-    # verification. Only socket creation uses the already-validated DNS result.
-    family, socktype, proto, _, sockaddr = addresses[0]
+    deadline = time.monotonic() + IMAGE_DOWNLOAD_TOTAL_TIMEOUT
+    active_socket = [None]
 
-    def connect_checked(address, timeout=IMAGE_DOWNLOAD_TIMEOUT, source_address=None):
-        sock = socket.socket(family, socktype, proto)
-        try:
-            sock.settimeout(timeout)
-            if source_address:
-                sock.bind(source_address)
-            sock.connect(sockaddr)
-            return sock
-        except OSError:
-            sock.close()
-            raise
+    def remaining_timeout():
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise ImageUrlError('Image download deadline exceeded')
+        return min(IMAGE_DOWNLOAD_TIMEOUT, remaining)
 
+    def interrupt_download():
+        sock = active_socket[0]
+        if sock is not None:
+            try:
+                # HTTPResponse may retain a file reference after marking the
+                # SSLSocket closed. Interrupt its transport, not SSL shutdown.
+                socket.SocketType.shutdown(sock, socket.SHUT_RDWR)
+            except OSError as exc:
+                log_msg('Download deadline socket shutdown: ' + str(exc))
+            finally:
+                sock.close()
+
+    timer = threading.Timer(IMAGE_DOWNLOAD_TOTAL_TIMEOUT, interrupt_download)
+    timer.daemon = True
+    timer.start()
     connection_type = http.client.HTTPSConnection if url.scheme == 'https' else http.client.HTTPConnection
-    connection = connection_type(host, port, timeout=IMAGE_DOWNLOAD_TIMEOUT)
-    connection._create_connection = connect_checked
     try:
         target = url.path or '/'
         if url.query:
             target += '?' + url.query
-        connection.request('GET', target, headers={'Accept': 'image/*'})
-        with connection.getresponse() as response:
-            # Do not follow redirects: each supplied URL must identify the image
-            # directly, rather than delegate the destination to another server.
-            if response.status != 200:
-                raise ImageUrlError('Image URL must return HTTP 200 without redirects')
-            image_bytes = response.read(MAX_IMAGE_BYTES + 1)
-            if len(image_bytes) > MAX_IMAGE_BYTES:
-                raise ImageUrlError('Image exceeds the 4 MiB download limit')
-            return image_bytes
-    except (OSError, http.client.HTTPException) as exc:
-        raise ImageUrlError('Unable to download image') from exc
+        last_error = None
+        for family, socktype, proto, _, sockaddr in addresses:
+            # Keep Host, TLS SNI and certificate verification tied to the URL,
+            # but retry only the already-validated addresses, without new DNS.
+            def connect_checked(address, timeout=None, source_address=None):
+                sock = socket.socket(family, socktype, proto)
+                active_socket[0] = sock
+                try:
+                    sock.settimeout(remaining_timeout())
+                    if source_address:
+                        sock.bind(source_address)
+                    sock.connect(sockaddr)
+                    sock.settimeout(remaining_timeout())
+                    return sock
+                except (OSError, ImageUrlError):
+                    sock.close()
+                    raise
+
+            connection = connection_type(host, port, timeout=remaining_timeout())
+            connection._create_connection = connect_checked
+            try:
+                connection.request('GET', target, headers={'Accept': 'image/*'})
+                active_socket[0] = connection.sock
+                connection.sock.settimeout(remaining_timeout())
+                with connection.getresponse() as response:
+                    if response.status != 200:
+                        raise ImageUrlError('Image URL must return HTTP 200 without redirects')
+                    image_bytes = response.read(MAX_IMAGE_BYTES + 1)
+                    remaining_timeout()
+                    if len(image_bytes) > MAX_IMAGE_BYTES:
+                        raise ImageUrlError('Image exceeds the 4 MiB download limit')
+                    return image_bytes
+            except (OSError, http.client.HTTPException) as exc:
+                last_error = exc
+            finally:
+                connection.close()
+                active_socket[0] = None
+        raise ImageUrlError('Unable to download image from the resolved addresses') from last_error
     finally:
-        connection.close()
+        timer.cancel()
+        timer.join()
 
 
 def predict_url(imageUrl):
