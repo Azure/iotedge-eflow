@@ -10,7 +10,7 @@ from flask import Flask, request, jsonify
 from PIL import Image
 
 # Imports for prediction
-from predict import initialize, predict_image, predict_url
+from predict import ImageUrlError, initialize, predict_image, predict_url
 
 app = Flask(__name__)
 
@@ -65,9 +65,11 @@ def predict_url_handler(project=None, publishedName=None):
         image_url = json.loads(request.get_data().decode('utf-8'))['url']
         results = predict_url(image_url)
         return jsonify(results)
+    except (ImageUrlError, ValueError, KeyError, TypeError):
+        return jsonify(error='Invalid image URL. Use a direct public HTTP(S) image URL or POST image bytes to /image.'), 400
     except Exception as e:
         print('EXCEPTION:', str(e))
-        return 'Error processing image'
+        return 'Error processing image', 500
 
 if __name__ == '__main__':
     # Load and intialize the model
