@@ -1,4 +1,5 @@
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'Assert-FileReplacementBlocked.ps1')
 $root = Split-Path $PSScriptRoot -Parent
 $tokens = $null
 $parseErrors = $null
@@ -26,6 +27,8 @@ $script:status = 'Valid'
 $script:publisher = 'Microsoft Corporation'
 $script:missingCertificate = $false
 $script:downloadFails = $false
+$script:launchFails = $false
+$script:verifiedInstaller = $null
 function Test-EadUserConfigInstall { return $true }
 function Invoke-WebRequest($Uri, $OutFile) {
     $script:downloads++
@@ -34,18 +37,27 @@ function Invoke-WebRequest($Uri, $OutFile) {
 }
 function Get-AuthenticodeSignature($LiteralPath) {
     Assert-True (Test-Path -LiteralPath $LiteralPath) 'Verification must inspect the downloaded file.'
+    $script:verifiedInstaller = $LiteralPath
     $certificate = New-Object PSObject
     $certificate | Add-Member ScriptMethod GetNameInfo { param($type, $issuer) return $script:publisher }
     if ($script:missingCertificate) { $certificate = $null }
     return [pscustomobject]@{ Status = $script:status; SignerCertificate = $certificate }
 }
 function Start-Process($FilePath, [switch]$Wait, $ArgumentList) {
-    Assert-True ($FilePath -eq 'msiexec.exe') 'Unexpected executable.'
+    Assert-True ($FilePath -eq 'msiexec.exe' -and $Wait) 'Installer must run synchronously.'
     Assert-True ($script:status -eq 'Valid' -and $script:publisher -ceq 'Microsoft Corporation') 'An untrusted MSI reached installation.'
+    Assert-True ($ArgumentList.StartsWith('/I "' + $script:verifiedInstaller + '" /qn')) 'The installer must consume the exact verified GUID path.'
+    Assert-FileReplacementBlocked -LiteralPath $script:verifiedInstaller
+    Assert-True ([IO.File]::ReadAllText($script:verifiedInstaller) -ceq 'mock MSI bytes') 'Verified MSI bytes changed before installation.'
     $script:launches++
+    if ($script:launchFails) { throw 'Mock installer launch failure.' }
 }
 Push-Location $work
 try {
+    $unlocked = Join-Path $work 'unlocked.msi'
+    [IO.File]::WriteAllText($unlocked, 'unlocked fixture')
+    Assert-Throws { Assert-FileReplacementBlocked -LiteralPath $unlocked }
+    Remove-Item -LiteralPath $unlocked
     $eadSession.UserConfig = [pscustomobject]@{ eflowProduct = 'Azure IoT Edge LTS' }
     $ProgressPreference = 'SilentlyContinue'
     Assert-True (Invoke-EadEflowInstall) 'Valid Microsoft package should install.'
@@ -83,8 +95,11 @@ try {
     $script:downloadFails = $true
     Assert-Throws { Invoke-EadEflowInstall }
     Assert-True ($script:launches -eq 2) 'Failed downloads must not launch.'
+    $script:downloadFails = $false
+    $script:launchFails = $true
+    Assert-Throws { Invoke-EadEflowInstall }
     Assert-True (@(Get-ChildItem -LiteralPath $work).Count -eq 0) 'Downloaded files must be removed after success and failure.'
-    Write-Host 'PASS: installer trust, custom digest, HTTPS, cleanup and launch gating (mocked network/signatures/installer).'
+    Write-Host 'PASS: installer integrity, verified GUID argument, cross-process replacement denial through synchronous launch, and cleanup (mocked network/signature/installer; real Windows file locks).'
 } finally {
     Pop-Location
     Remove-Item -LiteralPath $work -Recurse -Force

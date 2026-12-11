@@ -98,6 +98,14 @@ directory in which this elevated script runs must be writable only by trusted
 administrators. Failed download/integrity checks stop installation and remove
 the downloaded package.
 
+A read handle with `FileShare.Read` is held from before verification until the
+synchronous `msiexec -Wait` call returns, denying concurrent write, replacement,
+rename and deletion of the verified package while it is being consumed. Cleanup
+releases the handle before removing the file, including on launch failure. The
+regression suite uses a separate process to attempt these replacements, without
+executing Windows Installer. Actual Windows Installer compatibility with the read
+lock must still be validated on a deployment device.
+
 Run the isolated, mocked regression tests (no installation or VM changes):
 `powershell -NoProfile -File .\tests\DownloadIntegrity.Tests.ps1`.
 

@@ -656,9 +656,12 @@ function Invoke-EadEflowInstall {
     Write-Host "Installing $reqProduct from $url"
     $installerPath = Join-Path (Get-Location).Path ("AzureIoTEdge-{0}.msi" -f [guid]::NewGuid())
     $previousProgressPreference = $ProgressPreference
+    $installerLock = $null
     try {
         $ProgressPreference = 'SilentlyContinue'
         Invoke-WebRequest $url -OutFile $installerPath -ErrorAction Stop
+        # Deny replacement from verification until the synchronous installer exits.
+        $installerLock = [IO.File]::Open($installerPath, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
         Assert-EadInstallerIntegrity -Path $installerPath -ExpectedSha256 $eflowConfig.eflowProductSha256
         $argList = '/I "{0}" /qn ' -f $installerPath
         if ($eflowConfig.installOptions) {
@@ -674,6 +677,7 @@ function Invoke-EadEflowInstall {
         Write-Host $argList
         Start-Process msiexec.exe -Wait -ArgumentList $argList -ErrorAction Stop
     } finally {
+        if ($null -ne $installerLock) { $installerLock.Dispose() }
         $ProgressPreference = $previousProgressPreference
         if (Test-Path -LiteralPath $installerPath) {
             Remove-Item -LiteralPath $installerPath -Force -ErrorAction Stop
