@@ -823,6 +823,7 @@ function Invoke-EadEflowProxyConfiguration {
         return $false
     }
 
+    $eflowConfig = Get-EadUserConfig
     $proxyParams = @{}
     if ($eflowConfig.network.useHostProxy) {
         $hostSettings = Get-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings' | Select-Object ProxyServer, ProxyEnable
@@ -862,6 +863,23 @@ function Test-EadEflowProxyConfiguration {
     return $retval
 }
 
+function ConvertTo-EadShellLiteral {
+    param ([string] $Value)
+    $quote = [string][char]39
+    $doubleQuote = [string][char]34
+    return $quote + $Value.Replace($quote, ($quote + $doubleQuote + $quote + $doubleQuote + $quote)) + $quote
+}
+
+function ConvertTo-EadProxyConfigString {
+    param ([string] $Value, [switch] $Systemd)
+    if ($Value -match '[\p{Cc}\p{Zl}\p{Zp}]') {
+        throw 'Proxy values must not contain control characters or line separators.'
+    }
+    $escaped = $Value.Replace('\', '\\').Replace('"', '\"')
+    if ($Systemd) { $escaped = $escaped.Replace('%', '%%') }
+    return '"' + $escaped + '"'
+}
+
 function Set-EflowVmProxyServers {
     # Configuration based on the following documents
     # https://learn.microsoft.com/en-us/azure/iot-edge/how-to-configure-proxy-support?view=iotedge-1.4
@@ -874,39 +892,39 @@ function Set-EflowVmProxyServers {
         Write-Host "Either -httpProxy or -httpsProxy or -ftpProxy must be provided." -ForegroundColor Red
         return
     }
+    $proxies = [ordered]@{ http_proxy = $httpProxy; https_proxy = $httpsProxy; ftp_proxy = $ftpProxy }
+    # Validate every value before sending any command to the VM.
+    foreach ($value in $proxies.Values) {
+        ConvertTo-EadProxyConfigString -Value $value | Out-Null
+    }
     $restartIotEdge = $false
     if (![string]::IsNullOrEmpty($httpProxy) -or ![string]::IsNullOrEmpty($httpsProxy)) {
         # Create the ovverride conf files
         Invoke-EflowVmCommand "sudo mkdir -p /etc/systemd/system/aziot-edged.service.d/ && sudo touch /etc/systemd/system/aziot-edged.service.d/override.conf && printf '[Service]' | sudo tee /etc/systemd/system/aziot-edged.service.d/override.conf > /dev/null"
         Invoke-EflowVmCommand "sudo mkdir -p /etc/systemd/system/aziot-identityd.service.d/ && sudo touch /etc/systemd/system/aziot-identityd.service.d/override.conf && printf '[Service]' | sudo tee /etc/systemd/system/aziot-identityd.service.d/override.conf > /dev/null"
         Invoke-EflowVmCommand "sudo mkdir -p /etc/systemd/system/docker.service.d/ && sudo touch /etc/systemd/system/docker.service.d/http-proxy.conf && printf '[Service]' | sudo tee /etc/systemd/system/docker.service.d/http-proxy.conf > /dev/null"
-        Invoke-EflowVmCommand "sudo echo -e '\n[agent]\nname = \`"edgeAgent\`"\ntype = \`"docker\`"\n\n[agent.config]\nimage = \`"mcr.microsoft.com/azureiotedge-agent:latest\`"\ncreateOptions = { HostConfig = { Binds = [\`"/iotedge/storage:/iotedge/storage\`"] } }\n\n[agent.env]' | sudo tee -a /etc/aziot/config.toml > /dev/null"
+        $agentConfig = @('', '[agent]', 'name = "edgeAgent"', 'type = "docker"', '', '[agent.config]', 'image = "mcr.microsoft.com/azureiotedge-agent:latest"', 'createOptions = { HostConfig = { Binds = ["/iotedge/storage:/iotedge/storage"] } }', '', '[agent.env]') -join "`n"
+        $agentLiteral = ConvertTo-EadShellLiteral -Value $agentConfig
+        Invoke-EflowVmCommand "printf '%s\n' $agentLiteral | sudo tee -a /etc/aziot/config.toml > /dev/null"
         $restartIotEdge = $true
     }
-    if (![string]::IsNullOrEmpty($httpProxy)) {
-        Write-Host "Setting httpProxy configuration : $httpProxy"
-        # Define the http_proxy environment variable
-        Invoke-EflowVmCommand "sudo sed -i '/^export http_proxy/s.^.#.' /etc/bash.bashrc && echo export http_proxy=$httpProxy | sudo tee -a /etc/bash.bashrc > /dev/null && export http_proxy=$httpProxy"
-        # Create overrride conf for the different aziot-edged service
-        Invoke-EflowVmCommand "sudo printf  '\nEnvironment=http_proxy=$httpProxy' | sudo tee -a /etc/systemd/system/aziot-edged.service.d/override.conf > /dev/null"
-        Invoke-EflowVmCommand "sudo printf  '\nEnvironment=http_proxy=$httpProxy' | sudo tee -a /etc/systemd/system/aziot-identityd.service.d/override.conf > /dev/null"
-        Invoke-EflowVmCommand "sudo printf  '\nEnvironment=http_proxy=$httpProxy' | sudo tee -a /etc/systemd/system/docker.service.d/http-proxy.conf > /dev/null"
-        Invoke-EflowVmCommand "sudo echo -e '\`"http_proxy\`" = \`"$httpProxy\`"' | sudo tee -a /etc/aziot/config.toml > /dev/null"
-    }
-    if (![string]::IsNullOrEmpty($httpsProxy)) {
-        Write-Host "Setting httpsProxy configuration : $httpsProxy"
-        # Define the http_proxy environment variable
-        Invoke-EflowVmCommand "sudo sed -i '/^export https_proxy/s.^.#.' /etc/bash.bashrc && echo export https_proxy=$httpsProxy | sudo tee -a /etc/bash.bashrc > /dev/null && export https_proxy=$httpsProxy"
-        # Create overrride conf for the different aziot-edged service
-        Invoke-EflowVmCommand "sudo printf  '\nEnvironment=https_proxy=$httpsProxy' | sudo tee -a /etc/systemd/system/aziot-edged.service.d/override.conf > /dev/null"
-        Invoke-EflowVmCommand "sudo printf  '\nEnvironment=https_proxy=$httpsProxy' | sudo tee -a /etc/systemd/system/aziot-identityd.service.d/override.conf > /dev/null"
-        Invoke-EflowVmCommand "sudo printf  '\nEnvironment=https_proxy=$httpsProxy' | sudo tee -a /etc/systemd/system/docker.service.d/http-proxy.conf > /dev/null"
-        Invoke-EflowVmCommand "sudo echo -e '\`"https_proxy\`" = \`"$httpsProxy\`"' | sudo tee -a /etc/aziot/config.toml > /dev/null"
-    }
-    if (![string]::IsNullOrEmpty($ftpProxy)) {
-        Write-Host "Setting ftpProxy configuration : $ftpProxy"
-        # Define the http_proxy environment variable
-        Invoke-EflowVmCommand "sudo sed -i '/^export ftp_proxy/s.^.#.' /etc/bash.bashrc && echo export ftp_proxy=$ftpProxy | sudo tee -a /etc/bash.bashrc > /dev/null && export ftp_proxy=$ftpProxy"
+    foreach ($name in $proxies.Keys) {
+        $value = $proxies[$name]
+        if ([string]::IsNullOrEmpty($value)) { continue }
+        Write-Host "Setting $name configuration"
+        $shellValue = ConvertTo-EadShellLiteral -Value $value
+        $exportLine = ConvertTo-EadShellLiteral -Value "export $name=$shellValue"
+        Invoke-EflowVmCommand "sudo sed -i '/^export $name/s.^.#.' /etc/bash.bashrc && printf '%s\n' $exportLine | sudo tee -a /etc/bash.bashrc > /dev/null && export $name=$shellValue"
+        if ($name -ne 'ftp_proxy') {
+            $environment = ConvertTo-EadProxyConfigString -Value "$name=$value" -Systemd
+            $systemdLine = ConvertTo-EadShellLiteral -Value "Environment=$environment"
+            foreach ($target in @('/etc/systemd/system/aziot-edged.service.d/override.conf', '/etc/systemd/system/aziot-identityd.service.d/override.conf', '/etc/systemd/system/docker.service.d/http-proxy.conf')) {
+                Invoke-EflowVmCommand "printf '\n%s\n' $systemdLine | sudo tee -a $target > /dev/null"
+            }
+            $tomlValue = ConvertTo-EadProxyConfigString -Value $value
+            $tomlLine = ConvertTo-EadShellLiteral -Value ('"{0}" = {1}' -f $name, $tomlValue)
+            Invoke-EflowVmCommand "printf '%s\n' $tomlLine | sudo tee -a /etc/aziot/config.toml > /dev/null"
+        }
     }
     if ($restartIotEdge) {
         Write-Host "Applying IoT Edge configuration and recreating EdgeAgent"
