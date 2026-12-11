@@ -610,6 +610,24 @@ function Test-EadEflowVmDeploy {
     return $retval
 }
 
+function Assert-EadInstallerIntegrity {
+    param (
+        [Parameter(Mandatory = $true)][string] $Path,
+        [string] $ExpectedSha256
+    )
+    if ($ExpectedSha256) {
+        if ($ExpectedSha256 -notmatch '\A[0-9a-fA-F]{64}\z' -or
+            (Get-FileHash -LiteralPath $Path -Algorithm SHA256 -ErrorAction Stop).Hash -ne $ExpectedSha256) {
+            throw 'The installer does not match the independently supplied SHA256 digest.'
+        }
+    }
+    $signature = Get-AuthenticodeSignature -LiteralPath $Path -ErrorAction Stop
+    if ($signature.Status -ne 'Valid' -or $null -eq $signature.SignerCertificate -or
+        $signature.SignerCertificate.GetNameInfo([System.Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false) -cne 'Microsoft Corporation') {
+        throw 'The installer must have a valid, trusted Microsoft Corporation Authenticode signature.'
+    }
+}
+
 function Invoke-EadEflowInstall {
     <#
     .DESCRIPTION
@@ -627,25 +645,44 @@ function Invoke-EadEflowInstall {
     $url = $Script:eflowProducts[$reqProduct]
     if ($eflowConfig.eflowProductUrl) {
         $url = $eflowConfig.eflowProductUrl
+        if ($eflowConfig.eflowProductSha256 -notmatch '\A[0-9a-fA-F]{64}\z') {
+            throw 'A custom eflowProductUrl requires an independently obtained eflowProductSha256.'
+        }
+    }
+    $downloadUri = [uri]$url
+    if (-not $downloadUri.IsAbsoluteUri -or $downloadUri.Scheme -ne 'https') {
+        throw 'The installer download URL must use HTTPS.'
     }
     Write-Host "Installing $reqProduct from $url"
-    $ProgressPreference = 'SilentlyContinue'
-    Invoke-WebRequest $url -OutFile .\AzureIoTEdge.msi
-    $argList = '/I AzureIoTEdge.msi /qn '
-    if ($eflowConfig.installOptions) {
-        $installPath = $eflowConfig.installOptions.installPath
-        if ($installPath) {
-            $argList = $argList + "INSTALLDIR=""$($installPath)"" "
+    $installerPath = Join-Path (Get-Location).Path ("AzureIoTEdge-{0}.msi" -f [guid]::NewGuid())
+    $previousProgressPreference = $ProgressPreference
+    $installerLock = $null
+    try {
+        $ProgressPreference = 'SilentlyContinue'
+        Invoke-WebRequest $url -OutFile $installerPath -ErrorAction Stop
+        # Deny replacement from verification until the synchronous installer exits.
+        $installerLock = [IO.File]::Open($installerPath, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+        Assert-EadInstallerIntegrity -Path $installerPath -ExpectedSha256 $eflowConfig.eflowProductSha256
+        $argList = '/I "{0}" /qn ' -f $installerPath
+        if ($eflowConfig.installOptions) {
+            $installPath = $eflowConfig.installOptions.installPath
+            if ($installPath) {
+                $argList = $argList + "INSTALLDIR=""$($installPath)"" "
+            }
+            $vhdxPath = $eflowConfig.installOptions.vhdxPath
+            if ($vhdxPath) {
+                $argList = $argList + "VHDXDIR=""$($vhdxPath)"" "
+            }
         }
-        $vhdxPath = $eflowConfig.installOptions.vhdxPath
-        if ($vhdxPath) {
-            $argList = $argList + "VHDXDIR=""$($vhdxPath)"" "
+        Write-Host $argList
+        Start-Process msiexec.exe -Wait -ArgumentList $argList -ErrorAction Stop
+    } finally {
+        if ($null -ne $installerLock) { $installerLock.Dispose() }
+        $ProgressPreference = $previousProgressPreference
+        if (Test-Path -LiteralPath $installerPath) {
+            Remove-Item -LiteralPath $installerPath -Force -ErrorAction Stop
         }
     }
-    Write-Host $argList
-    Start-Process msiexec.exe -Wait -ArgumentList $argList
-    Remove-Item .\AzureIoTEdge.msi
-    $ProgressPreference = 'Continue'
     Write-Host "$reqProduct successfully installed"
     return $true
 }

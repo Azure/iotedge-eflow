@@ -43,6 +43,7 @@ The below table provides the details of the supported parameters in the json fil
 | Version | Mandatory | 1.0 | Fixed value, json instance version. Reserved |
 | eflowProduct | Mandatory | <ul><li>Azure IoT Edge LTS</li><li>Azure IoT Edge CR X64</li><li>Azure IoT Edge CR ARM64</li><li>Azure IoT Edge 1.4 LTS X64</li><li>Azure IoT Edge 1.4 LTS ARM64</li></ul>| Supported EFLOW product versions |
 | eflowProductUrl | Optional | String (url) | Download Url to install specific  Eflow versions. (Eg. https://aka.ms/AzEFLOW-1_1_2203_14042) |
+| eflowProductSha256 | Required with eflowProductUrl | 64 hexadecimal characters | SHA256 of the specific Microsoft-signed MSI, obtained independently from a trusted release/distribution process (not downloaded alongside the MSI). |
 | *enduser* | |  | *End user configuration* |
 | acceptEula | Mandatory | Yes |  Accept Eula |
 | acceptOptionalTelemetry | Optional | Yes | Accept optional telemetry |
@@ -79,6 +80,34 @@ The below table provides the details of the supported parameters in the json fil
 | symmKey| Optional |String| Mandatory for *DpsSymmetricKey*|
 | registrationId| Optional |String| Mandatory for *DpsSymmetricKey*|
 | globalEndpoint| Optional |String| DPS endpoint|
+
+## Installer download trust
+
+Installer URLs must use HTTPS. Before running any downloaded MSI, Auto Deploy
+requires Windows Authenticode verification to report `Valid` and the signing
+certificate's publisher name to be exactly `Microsoft Corporation`. Windows
+performs the signature and certificate trust checks using the host's existing
+trust configuration; this script does not add certificates or bypass trust errors.
+
+Custom `eflowProductUrl` downloads remain supported for Microsoft-signed EFLOW
+releases, but now also require `eflowProductSha256`. Obtain that digest through
+an independently trusted release/distribution process. A checksum fetched from
+the same untrusted download location does not establish integrity. Unsigned or
+re-signed third-party packages are not accepted. The JSON configuration and the
+directory in which this elevated script runs must be writable only by trusted
+administrators. Failed download/integrity checks stop installation and remove
+the downloaded package.
+
+A read handle with `FileShare.Read` is held from before verification until the
+synchronous `msiexec -Wait` call returns, denying concurrent write, replacement,
+rename and deletion of the verified package while it is being consumed. Cleanup
+releases the handle before removing the file, including on launch failure. The
+regression suite uses a separate process to attempt these replacements, without
+executing Windows Installer. Actual Windows Installer compatibility with the read
+lock must still be validated on a deployment device.
+
+Run the isolated, mocked regression tests (no installation or VM changes):
+`powershell -NoProfile -File .\tests\DownloadIntegrity.Tests.ps1`.
 
 ## JSON schema visualization
 ![eflowAutoDeploy json](eflowAutoDeploy.png)
