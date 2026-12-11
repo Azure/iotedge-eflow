@@ -86,6 +86,7 @@ The deployment can be verified in multiple ways, here we will be verifying the d
     * edgeAgent
     * edgeHub
     * telegraf
+
     * pipeline
     * rtsp
     * MQTTBroker
@@ -98,6 +99,25 @@ The same can be viewed from
 * Visual Studio Code - Azure IOT HUB panel
 * Azure IoT Hub portal
 * Windows Admin Center dashboard
+
+## Image server runtime and local tests
+
+The dashboard image server listens on port 5100 without Flask's interactive
+debugger or reloader, including when `FLASK_DEBUG` is set. Keep this sample's
+unauthenticated video endpoint on a trusted network; disabling debug mode does
+not add authentication or make the Flask development server production-ready.
+
+For local boundary regression tests (no MQTT broker or EFLOW device required),
+install `src/modules/telegraf/tests/requirements.txt` in an isolated Python
+environment and run from this sample's directory:
+
+```text
+python -m unittest discover -s src/modules/telegraf/tests -v
+```
+
+These tests use real Flask responses and OpenCV JPEG encoding, but mock MQTT
+connection/subscription/loop startup and the HTTP listener. They do not validate
+container deployment or live MQTT delivery.
 
 ## Setting up Simulator on Windows
 
