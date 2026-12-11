@@ -7,6 +7,11 @@ eflowRemoteDeploy enables you to deploy the Azure IoT Edge for Linux on Windows 
 The wrapper downloads Auto Deploy from an immutable commit, verifies its SHA256
 against the digest embedded in the wrapper, and only then dot-sources it. A failed
 download or mismatched digest terminates deployment without running the script.
+An open read handle denies write/delete sharing from before hashing until the
+dot-sourced workflow returns. Another process cannot replace, rename, delete or
+rewrite the verified file between verification and execution. Keeping file-backed
+dot-sourcing preserves `$PSScriptRoot` and `$PSCommandPath` for Auto Deploy's
+relative-path behavior. The handle is released in `finally` before cleanup.
 The downloaded script is removed after success or failure. Distribute this wrapper
 and its JSON configuration through your trusted administrative deployment channel,
 and restrict write access to their directory to trusted administrators.
@@ -19,6 +24,11 @@ checksum dynamically from the same download origin. Review the pinned Auto Deplo
 alongside the wrapper when approving a deployment update. Custom MSI URLs in the
 JSON also require an independently obtained `eflowProductSha256`; see the
 [Auto Deploy trust contract](../eflowautodeploy/README.md#installer-download-trust).
+
+This pin includes the download-integrity and file-locking changes only. It does
+not silently adopt other unmerged changes. Before rolling out a later combined
+release, maintainers must review that merged source and update the immutable URL
+and raw-byte digest together; this remains a post-merge release gate.
 
 Run the local controlled-mock tests (no host or VM deployment):
 `powershell -NoProfile -File .\tests\RemoteDownloadIntegrity.Tests.ps1`.
